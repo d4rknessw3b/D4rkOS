@@ -9,7 +9,7 @@ LLD    = ld.lld
 
 CFLAGS = -ffreestanding -O2 -Wall -Wextra -std=gnu99 -fno-pie -fno-stack-protector -mno-sse -mno-mmx
 
-IMG    = myos.img
+IMG    = d4rkos.img
 BOOT   = boot.bin
 SETUP  = setup.bin
 KERNEL = kernel.bin

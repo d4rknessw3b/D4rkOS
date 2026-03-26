@@ -31,8 +31,27 @@ static inline void outw(uint16_t p, uint16_t v) {
 #define VGA_TEXT ((volatile uint16_t *)0xB8000)
 #define VGA_COLS 80
 #define VGA_ROWS 25
+
+/* VGA цвета */
+#define VGA_COLOR_BLACK 0x00
+#define VGA_COLOR_BLUE 0x01
+#define VGA_COLOR_GREEN 0x02
+#define VGA_COLOR_CYAN 0x03
+#define VGA_COLOR_RED 0x04
+#define VGA_COLOR_MAGENTA 0x05
+#define VGA_COLOR_BROWN 0x06
+#define VGA_COLOR_LIGHT_GREY 0x07
+#define VGA_COLOR_DARK_GREY 0x08
+#define VGA_COLOR_LIGHT_BLUE 0x09
+#define VGA_COLOR_LIGHT_GREEN 0x0A
+#define VGA_COLOR_LIGHT_CYAN 0x0B
+#define VGA_COLOR_LIGHT_RED 0x0C
+#define VGA_COLOR_LIGHT_MAGENTA 0x0D
+#define VGA_COLOR_YELLOW 0x0E
+#define VGA_COLOR_WHITE 0x0F
+
 static int tx = 0, ty = 0;
-static uint8_t color = 0x0A;
+static uint8_t color = VGA_COLOR_LIGHT_GREEN;
 
 static void vga_setc(uint8_t c) { color = c; }
 
@@ -140,6 +159,13 @@ static void vga_puthex(uint32_t n) {
 /* =========================================================  IDT / IRQ /
  * ТАЙМЕРЫ
  * ========================================================= */
+/* PIC (Programmable Interrupt Controller) порты */
+#define PIC1_CMD 0x20
+#define PIC1_DATA 0x21
+#define PIC2_CMD 0xA0
+#define PIC2_DATA 0xA1
+#define PIC_EOI 0x20
+
 struct idt_entry {
   uint16_t isr_low;
   uint16_t sel;
@@ -191,7 +217,7 @@ static volatile bool shift_pressed = false;
 
 void irq0_handler(void) {
   timer_ticks++;
-  outb(0x20, 0x20);
+  outb(PIC1_CMD, PIC_EOI);
 }
 
 void irq1_handler(void) {
@@ -200,20 +226,14 @@ void irq1_handler(void) {
     shift_pressed = true;
   else if (sc == 0xAA || sc == 0xB6)
     shift_pressed = false;
-  else if (!(sc & 0x80)) {
-    uint8_t nh = (kb_head + 1) % KB_BUF_SIZE;
-    if (nh != kb_tail) {
-      kb_buffer[kb_head] = sc;
-      kb_head = nh;
-    }
-  } else {
+  else {
     uint8_t nh = (kb_head + 1) % KB_BUF_SIZE;
     if (nh != kb_tail) {
       kb_buffer[kb_head] = sc;
       kb_head = nh;
     }
   }
-  outb(0x20, 0x20);
+  outb(PIC1_CMD, PIC_EOI);
 }
 
 static void idt_init(void) {
@@ -224,16 +244,16 @@ static void idt_init(void) {
   for (int i = 0; i < 256; i++)
     idt_set(i, isr_panic, 0x8E);
 
-  outb(0x20, 0x11);
-  outb(0xA0, 0x11);
-  outb(0x21, 0x20);
-  outb(0xA1, 0x28);
-  outb(0x21, 0x04);
-  outb(0xA1, 0x02);
-  outb(0x21, 0x01);
-  outb(0xA1, 0x01);
-  outb(0x21, 0xFC);
-  outb(0xA1, 0xFF);
+  outb(PIC1_CMD, 0x11);
+  outb(PIC2_CMD, 0x11);
+  outb(PIC1_DATA, 0x20);
+  outb(PIC2_DATA, 0x28);
+  outb(PIC1_DATA, 0x04);
+  outb(PIC2_DATA, 0x02);
+  outb(PIC1_DATA, 0x01);
+  outb(PIC2_DATA, 0x01);
+  outb(PIC1_DATA, 0xFC);
+  outb(PIC2_DATA, 0xFF);
 
   idt_set(0x20, isr_irq0, 0x8E);
   idt_set(0x21, isr_irq1, 0x8E);
@@ -248,7 +268,11 @@ static void delay_ms(uint32_t ms) {
   while (timer_ticks - start < ms)
     __asm__ volatile("hlt");
 }
-static void delay_us(uint32_t us) { delay_ms((us + 999) / 1000); }
+static void delay_us(uint32_t us) { 
+  /* Примечание: минимальная задержка ~1мс из-за разрешения таймера */
+  if (us < 1000) us = 1000;
+  delay_ms((us + 999) / 1000); 
+}
 
 static void beep(uint32_t freq, uint32_t ms) {
   uint32_t div = 1193180 / freq;
@@ -259,6 +283,25 @@ static void beep(uint32_t freq, uint32_t ms) {
   outb(0x61, old | 3);
   delay_ms(ms);
   outb(0x61, old & 0xFC);
+}
+
+/* =========================================================  ГЕНЕРАТОР СЛУЧАЙНЫХ ЧИСЕЛ (PRNG)
+ * ========================================================= */
+static uint32_t rand_seed = 1;
+
+static void srand(uint32_t seed) {
+  rand_seed = seed;
+}
+
+static uint32_t rand(void) {
+  /* Linear Congruential Generator (LCG) */
+  rand_seed = (rand_seed * 1103515245 + 12345) & 0x7FFFFFFF;
+  return rand_seed;
+}
+
+static uint32_t rand_range(uint32_t min, uint32_t max) {
+  if (min >= max) return min;
+  return min + (rand() % (max - min + 1));
 }
 
 /* =========================================================  МЕДЛЕННАЯ ПЕЧАТЬ И
@@ -421,7 +464,7 @@ static bool ata_write(uint32_t lba, const uint8_t *buf) {
 /* =========================================================  ФАЙЛОВАЯ СИСТЕМА
  * FAT12
  * ========================================================= */
-#define FAT12_BASE 200
+#define FAT12_BASE 300
 
 static uint8_t fat_spc;
 static uint16_t fat_rsvd, fat_fatsz, fat_rootents;
@@ -1148,9 +1191,9 @@ static void fat12_ls(void) {
     } // Пропускаем . и .. для чистоты списка
 
     if (de->attr & 0x10)
-      vga_setc(0x09);
+      vga_setc(VGA_COLOR_LIGHT_BLUE);
     else
-      vga_setc(0x0A);
+      vga_setc(VGA_COLOR_LIGHT_GREEN);
     vga_puts("  ");
 
     bool printed_lfn = false;
@@ -1629,6 +1672,54 @@ static void vsearch_next(void) {
   vmsgerr = true;
   vscpy(vmsg, "Pattern not found", 64);
 }
+static void vsearch_prev(void) {
+  if (!vsrchlen) {
+    vmsgerr = true;
+    vscpy(vmsg, "No search string", 64);
+    return;
+  }
+  /* Поиск назад от текущей позиции */
+  for (int li = vrow; li >= 0; li--) {
+    const char *ln = vbuf[li];
+    int ll = vslen(ln);
+    int end = (li == vrow) ? vcol - 1 : ll - vsrchlen;
+    for (int ci = end; ci >= 0; ci--) {
+      bool m = true;
+      for (int k = 0; k < vsrchlen && m; k++)
+        if (ln[ci + k] != vsrch[k])
+          m = false;
+      if (m) {
+        vrow = li;
+        vcol = ci;
+        vclamp();
+        vmsgerr = false;
+        vsclr(vmsg);
+        return;
+      }
+    }
+  }
+  /* wrap */
+  for (int li = vnlines - 1; li > vrow; li--) {
+    const char *ln = vbuf[li];
+    int ll = vslen(ln);
+    for (int ci = ll - vsrchlen; ci >= 0; ci--) {
+      bool m = true;
+      for (int k = 0; k < vsrchlen && m; k++)
+        if (ln[ci + k] != vsrch[k])
+          m = false;
+      if (m) {
+        vrow = li;
+        vcol = ci;
+        vclamp();
+        vmsgerr = false;
+        vscpy(vmsg, "search wrapped", 64);
+        return;
+      }
+    }
+  }
+  vmsgerr = true;
+  vscpy(vmsg, "Pattern not found", 64);
+}
 static bool vexec_cmd(void) {
   char *c = vcmd;
   bool save = false, quit = false, force = false;
@@ -1673,8 +1764,15 @@ static bool vexec_cmd(void) {
 
 /* ---- точка входа в редактор ---- */
 static void cmd_edit(const char *fname) {
-  if (!fname || !fname[0]) vscpy(vcur_fname, "UNNAMED.TXT", 32);
-  else vscpy(vcur_fname, fname, 32);
+  if (!fname || !fname[0]) {
+    vscpy(vcur_fname, "UNNAMED.TXT", 32);
+  } else {
+    int len = vslen(fname);
+    if (len > 31) len = 31;
+    for (int i = 0; i < len; i++)
+      vcur_fname[i] = fname[i];
+    vcur_fname[len] = 0;
+  }
   vload_disk();
   vmode = VM_NORMAL;
   vdirty = false;
@@ -1994,18 +2092,14 @@ static void cmd_edit(const char *fname) {
       vprev = 0;
       break;
     case 'N': {
-      if (vrow > 0)
-        vrow--;
-      else
-        vrow = vnlines - 1;
-      vsearch_next();
+      vsearch_prev();
       vprev = 0;
     } break;
     default:
       break;
     }
   }
-  vga_clear(0x0A);
+  vga_clear(VGA_COLOR_LIGHT_GREEN);
   draw_header();
   ty = 1;
   vga_puts("  [D4rvim closed]\n\n");
@@ -2125,11 +2219,11 @@ static void cmd_hack(void) {
   slow_puts("  [*] Hacking satellites... ", 6);
   progress_bar(20, 40);
   delay_ms(500);
-  vga_setc(0x0C);
+  vga_setc(VGA_COLOR_LIGHT_RED);
   slow_puts("  [!] ACCESS DENIED. FBI is on the way.\n", 10);
   slow_puts("  [!] Try a VPN next time, pal.\n", 8);
   delay_ms(300);
-  vga_setc(0x0A);
+  vga_setc(VGA_COLOR_LIGHT_GREEN);
   vga_putc('\n');
 }
 
@@ -2140,12 +2234,12 @@ static void cmd_coffee(void) {
   progress_bar(12, 80);
   vga_puts("  [~] Grinding beans...    ");
   progress_bar(12, 80);
-  vga_setc(0x0A);
+  vga_setc(VGA_COLOR_LIGHT_GREEN);
   vga_puts("  [OK] Coffee is ready!\n");
-  vga_setc(0x0C);
+  vga_setc(VGA_COLOR_LIGHT_RED);
   vga_puts("  [!!] Error: mug not found. And anyway, I am a CPU.\n");
   delay_ms(200);
-  vga_setc(0x0A);
+  vga_setc(VGA_COLOR_LIGHT_GREEN);
   vga_putc('\n');
 }
 
@@ -2168,7 +2262,7 @@ static void cmd_matrix(void) {
     vga_putc('\n');
   }
   delay_ms(300);
-  vga_setc(0x0A);
+  vga_setc(VGA_COLOR_LIGHT_GREEN);
   slow_puts("\n  (16-bit ancestor retired. 32-bit kernel active.)\n", 6);
   vga_putc('\n');
 }
@@ -2177,6 +2271,118 @@ static void cmd_sudo(void) {
   vga_puts("\n  Nice try. I have FAT12 now.\n");
   vga_puts("  But rm -rf / still won't work.\n");
   vga_puts("  Our friendship lives another day.\n\n");
+}
+
+/* =========================================================  COWSAY
+ * ========================================================= */
+static void cmd_cowsay(const char *text) {
+  if (!text || !*text) {
+    text = "Moo!";
+  }
+  
+  int len = vslen(text);
+  if (len > 38) len = 38; // Ограничение длины
+  
+  vga_puts("\n ");
+  for (int i = 0; i < len + 2; i++) vga_putc('_');
+  vga_puts("\n< ");
+  for (int i = 0; i < len && text[i]; i++) vga_putc(text[i]);
+  vga_puts(" >\n ");
+  for (int i = 0; i < len + 2; i++) vga_putc('-');
+  vga_puts("\n");
+  vga_puts("        \\   ^__^\n");
+  vga_puts("         \\  (oo)\\_______\n");
+  vga_puts("            (__)\\       )\\/\\\n");
+  vga_puts("                ||----w |\n");
+  vga_puts("                ||     ||\n\n");
+}
+
+/* =========================================================  SL (ПАРОВОЗ)
+ * ========================================================= */
+static void cmd_sl(void) {
+  vga_puts("\n");
+  const char *train[] = {
+    "      ====        ________                ___________",
+    "  _D _|  |_______/        \\__I_I_____===__|_________|",
+    "   |(_)---  |   H\\________/ |   |        =|___ ___|",
+    "   /     |  |   H  |  |     |   |         ||_| |_||",
+    "  |      |  |   H  |__--------------------| [___] |",
+    "  | ________|___H__/__|_____/[][]~\\_______|       |",
+    "  |/ |   |-----------I_____I [][] []  D   |=======|__",
+    "__/ =| o |=-~~\\  /~~\\  /~~\\  /~~\\ ____Y___________|__|",
+    " |/-=|___|=O=====O=====O=====O   |_____/~\\___/",
+    "  \\_/      \\__/  \\__/  \\__/  \\__/      \\_/"
+  };
+  
+  // Анимация движения слева направо
+  for (int offset = -40; offset < 80; offset++) {
+    vga_clear(VGA_COLOR_LIGHT_GREEN);
+    draw_header();
+    ty = 5;
+    
+    for (int i = 0; i < 10; i++) {
+      vga_puts("\n");
+      // Печатаем строку с отступом
+      for (int s = 0; s < offset && s < VGA_COLS; s++) vga_putc(' ');
+      
+      int start = (offset < 0) ? -offset : 0;
+      const char *line = train[i];
+      for (int j = start; line[j] && (offset + j) < VGA_COLS; j++) {
+        vga_putc(line[j]);
+      }
+    }
+    vga_update_cursor();
+    delay_ms(50);
+  }
+  
+  vga_clear(VGA_COLOR_LIGHT_GREEN);
+  draw_header();
+  ty = 1;
+  vga_puts("\n  [Train has left the station]\n\n");
+}
+
+/* =========================================================  FORTUNE COOKIES
+ * ========================================================= */
+static const char *fortunes[] = {
+  "In the land of the blind, the one-eyed is king.",
+  "A bug in the code is worth two in the documentation.",
+  "Real programmers count from 0.",
+  "There are only 10 types of people: those who understand binary and those who don't.",
+  "To err is human, to really foul things up requires a computer.",
+  "Debugging is twice as hard as writing code in the first place.",
+  "Any fool can write code that a computer can understand. Good programmers write code that humans can understand.",
+  "First, solve the problem. Then, write the code.",
+  "Code never lies, comments sometimes do.",
+  "Premature optimization is the root of all evil.",
+  "The best way to predict the future is to implement it.",
+  "Walking on water and developing software from a specification are easy if both are frozen.",
+  "It works on my machine.",
+  "A good programmer is someone who always looks both ways before crossing a one-way street.",
+  "Programming is like sex: one mistake and you have to support it for the rest of your life.",
+  "Always code as if the person who ends up maintaining your code is a violent psychopath who knows where you live.",
+  "The computer was born to solve problems that did not exist before.",
+  "Software is like entropy: It is difficult to grasp, weighs nothing, and obeys the Second Law of Thermodynamics.",
+  "The trouble with programmers is that you can never tell what a programmer is doing until it's too late.",
+  "Weeks of coding can save you hours of planning.",
+  "If debugging is the process of removing bugs, then programming must be the process of putting them in.",
+  "The best thing about a boolean is even if you are wrong, you are only off by a bit.",
+  "Without requirements or design, programming is the art of adding bugs to an empty text file.",
+  "Before software can be reusable it first has to be usable.",
+  "The most disastrous thing that you can ever learn is your first programming language.",
+  "A programmer is a person who passes as an exacting expert on the basis of being able to turn out infinite strings of incomprehensible code.",
+  "Measuring programming progress by lines of code is like measuring aircraft building progress by weight.",
+  "The best performance improvement is the transition from the nonworking state to the working state.",
+  "Deleted code is debugged code.",
+  "One man's crappy software is another man's full-time job."
+};
+
+#define FORTUNE_COUNT (sizeof(fortunes) / sizeof(fortunes[0]))
+
+static void cmd_fortune(void) {
+  uint32_t idx = rand_range(0, FORTUNE_COUNT - 1);
+  vga_puts("\n  ");
+  vga_puts(fortunes[idx]);
+  vga_puts("\n\n");
 }
 
 /* =========================================================  SHELL (КОМАНДНАЯ
@@ -2210,9 +2416,10 @@ static void shell_exec(void) {
     vga_puts("  cp <A> <B>     | mv <A> <B>     | color <1-4>\n");
     vga_puts("  echo <text>    | calc N+M       | pwd\n");
     vga_puts("  hexdump [addr] | date           | uptime\n");
-    vga_puts("  beep           | mem            | reboot\n\n");
+    vga_puts("  beep           | mem            | reboot\n");
+    vga_puts("  fortune        | cowsay <text>  | sl\n\n");
   } else if (seq(cmd, "clear")) {
-    vga_clear(0x0A);
+    vga_clear(VGA_COLOR_LIGHT_GREEN);
     draw_header();
     ty = 1;
   } else if (seq(cmd, "ls")) {
@@ -2359,7 +2566,8 @@ static void shell_exec(void) {
     }
     cmd_edit(arg);
   } else if (seq(cmd, "color")) {
-    uint8_t cols[] = {0x0A, 0x0B, 0x0E, 0x0F};
+    uint8_t cols[] = {VGA_COLOR_LIGHT_GREEN, VGA_COLOR_LIGHT_CYAN, 
+                      VGA_COLOR_YELLOW, VGA_COLOR_WHITE};
     int n = (*arg >= '1' && *arg <= '4') ? *arg - '1' : -1;
     if (n < 0) {
       vga_puts("  use: color 1-4\n");
@@ -2411,6 +2619,12 @@ static void shell_exec(void) {
     vga_puts("  root\n");
   } else if (starts(line, "sudo")) {
     cmd_sudo();
+  } else if (seq(cmd, "fortune")) {
+    cmd_fortune();
+  } else if (seq(cmd, "cowsay")) {
+    cmd_cowsay(arg);
+  } else if (seq(cmd, "sl")) {
+    cmd_sl();
   } else if (seq(cmd, "reboot")) {
     uint8_t tmp = 0;
     __asm__ volatile("lidt %0\nint $0x03" ::"m"(tmp));
@@ -2424,28 +2638,32 @@ static void shell_exec(void) {
 void kernel_main(void) {
   idt_init();
   outb(0x43, 0x36);
-  outb(0x40, 1193180 / 1000 % 256);
-  outb(0x40, 1193180 / 1000 / 256);
+  uint16_t divisor = 1193180 / 1000;
+  outb(0x40, divisor & 0xFF);
+  outb(0x40, divisor >> 8);
 
-  vga_clear(0x0A);
+  vga_clear(VGA_COLOR_LIGHT_GREEN);
   draw_header();
   ty = 1;
 
   vga_puts("  D4rkOS v1.0 | 32-bit Protected Mode | Intel i386\n");
   vga_puts("  VGA Text 80x25 | ATA PIO | FAT12 Filesystem\n\n");
 
+  /* Инициализируем генератор случайных чисел */
+  srand(timer_ticks);
+
   fat_ok = fat12_init();
   if (fat_ok)
-    vga_puts("  FAT12 Filesystem:  OK    (LBA 200+)\n\n");
+    vga_puts("  FAT12 Filesystem:  OK    (LBA 300+)\n\n");
   else
     vga_puts("  FAT12 Filesystem:  NOT FOUND\n\n");
 
   for (;;) {
-    vga_setc(0x0B);
+    vga_setc(VGA_COLOR_LIGHT_CYAN);
     vga_puts("D4rkOS:");
     vga_puts(current_path);
     vga_puts("# ");
-    vga_setc(0x0A);
+    vga_setc(VGA_COLOR_LIGHT_GREEN);
     llen = 0;
     for (;;) {
       char c = kb_getchar();

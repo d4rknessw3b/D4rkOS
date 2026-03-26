@@ -11,11 +11,11 @@ TOTAL_SECS  = IMG_SIZE // SECTOR     # 20480 секторов
 # Структура диска:
 #  Сектор 0:       MBR (boot.bin)
 #  Секторы 1-32:   setup.bin (stage 2)
-#  Секторы 33-159: kernel.bin (макс 63.5 КБ, 127 секторов)
-#  Секторы 200+:   Раздел FAT12 (для файлов пользователя)
+#  Секторы 33-287: kernel.bin (макс 127.5 КБ, 255 секторов)
+#  Секторы 300+:   Раздел FAT12 (для файлов пользователя)
 
-FAT12_BASE  = 200   # Раздел FAT12 начинается здесь
-FAT12_SECS  = TOTAL_SECS - FAT12_BASE  # 20280 секторов под FAT12
+FAT12_BASE  = 300   # Раздел FAT12 начинается здесь (после ядра)
+FAT12_SECS  = TOTAL_SECS - FAT12_BASE  # 20180 секторов под FAT12
 
 # Геометрия FAT12 для раздела
 BPS         = 512   # байт в секторе
@@ -114,9 +114,9 @@ def main():
     setup_pad = setup + b'\x00' * (32 * SECTOR - len(setup))
     img[1 * SECTOR : 33 * SECTOR] = setup_pad[:32 * SECTOR]
 
-    # --- Кладем kernel.bin в секторы 33..159 (всего 127 секторов) ---
-    kernel_pad = kernel + b'\x00' * (127 * SECTOR - len(kernel))
-    img[33 * SECTOR : 160 * SECTOR] = kernel_pad[:127 * SECTOR]
+    # --- Кладем kernel.bin в секторы 33..287 (всего 255 секторов = 127.5 КБ) ---
+    kernel_pad = kernel + b'\x00' * (255 * SECTOR - len(kernel))
+    img[33 * SECTOR : 288 * SECTOR] = kernel_pad[:255 * SECTOR]
 
     # --- Строим раздел FAT12 начиная с сектора FAT12_BASE ---
     base = FAT12_BASE * SECTOR
@@ -132,18 +132,13 @@ def main():
         "Cluster size: {} bytes\r\n"
         "Type 'ls' to list files, 'cat README.TXT' to read.\r\n"
     ).format(SPC * BPS).encode()
-    
-    d4rvim_text = b'\x00' * 5120
 
     readme_clusters = (len(readme_text) + SPC * BPS - 1) // (SPC * BPS)
-    d4rvim_clusters = (len(d4rvim_text) + SPC * BPS - 1) // (SPC * BPS)
     
     used = []
     # кластер 2 и далее для README
-    nxt = 2
-    for i in range(readme_clusters): used.append(nxt + i)
-    d4rvim_start = nxt + readme_clusters
-    for i in range(d4rvim_clusters): used.append(d4rvim_start + i)
+    for i in range(readme_clusters): 
+        used.append(2 + i)
 
     # Копии FAT1 и FAT2 в секторах FAT12_BASE + RSVD
     fat_data = build_fat12(used)
@@ -154,28 +149,19 @@ def main():
     # Корень диска в FAT12_BASE + RSVD + NFATS * FAT_SZ
     root_off = base + (RSVD + NFATS * FAT_SZ) * SECTOR
     de1 = make_dir_entry('README', 'TXT', 2, len(readme_text))
-    de2 = make_dir_entry('D4RVIM', 'TXT', d4rvim_start, len(d4rvim_text))
     img[root_off : root_off + 32] = de1
-    img[root_off + 32 : root_off + 64] = de2
 
     # Данные README.TXT начинаются с кластера 2 (DATA_START)
     data_off = base + DATA_START * SECTOR
     img[data_off : data_off + len(readme_text)] = readme_text
-    
-    # Данные D4RVIM.TXT
-    d4_off = base + (DATA_START + (d4rvim_start - 2) * SPC) * SECTOR
-    img[d4_off : d4_off + len(d4rvim_text)] = d4rvim_text
 
     with open(out_img, 'wb') as f:
         f.write(img)
 
     print(f"[mkdisk] {out_img} created ({IMG_SIZE // 1024 // 1024} MB)")
-    print(f"[mkdisk] Kernel: {len(kernel)} bytes at sectors 33-159")
+    print(f"[mkdisk] Kernel: {len(kernel)} bytes at sectors 33-287 (max 127.5 KB)")
     print(f"[mkdisk] FAT12 partition: sector {FAT12_BASE}+ ({FAT12_SECS} sectors)")
     print(f"[mkdisk] Data start (relative): sector {DATA_START}")
-    
-    d4_lba = FAT12_BASE + DATA_START + (d4rvim_start - 2) * SPC
-    print(f"Update EDIT_SECTOR in kernel.c to: {d4_lba}")
 
 if __name__ == '__main__':
     main()
